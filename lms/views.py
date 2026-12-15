@@ -1,7 +1,9 @@
+from datetime import timedelta
 from decimal import Decimal
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django_filters.rest_framework import DjangoFilterBackend
@@ -39,10 +41,17 @@ class CourseViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(owner=self.request.user)
 
-
     def perform_update(self, serializer):
+        old_updated_at = serializer.instance.updated_at
         course = serializer.save()
-        send_course_update_email.delay(course.id)
+        now = timezone.now()
+
+        if old_updated_at and now - old_updated_at < timedelta(hours=4):
+            return
+
+        transaction.on_commit(
+            lambda: send_course_update_email.delay(course.pk)
+        )
 
 
 class LessonBaseAPIView(generics.GenericAPIView):
