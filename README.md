@@ -17,6 +17,7 @@ Django + Django REST Framework проект для онлайн-обучения
 - psycopg2-binary
 - Pillow (для `ImageField`)
 - python-dotenv (для переменных окружения)
+- Docker / Docker Compose
 
 ## Структура проекта
 
@@ -67,6 +68,8 @@ platfom_online_learning/
 ├── .env                     # локальные секреты — в .gitignore
 ├── .env.example
 ├── .gitignore
+├── Dockerfile
+├── docker-compose.yml
 ├── manage.py
 ├── requirements.txt
 └── README.md
@@ -78,6 +81,7 @@ platfom_online_learning/
 - **PostgreSQL** 14+
 - **Redis** (для Celery) — https://redis.io/download
 - **Аккаунт Stripe** (для оплаты): https://dashboard.stripe.com/register
+- **Docker** и **Docker Compose** (для запуска через контейнеры)
 
 Проверка:
 
@@ -85,9 +89,163 @@ platfom_online_learning/
 python --version
 psql --version
 redis-server --version
+docker --version
+docker compose version
 ```
 
-## Быстрый старт
+---
+
+## Запуск через Docker Compose (рекомендуется)
+
+Самый простой способ поднять проект — Docker Compose. Поднимает Django, PostgreSQL, Redis, Celery worker и Celery beat одной командой.
+
+### 1. Клонировать репозиторий
+
+```bash
+git clone <url-репозитория>
+cd platfom_online_learning
+```
+
+### 2. Создать `.env` из шаблона
+
+```bash
+copy .env.example .env     # Windows
+cp .env.example .env       # Linux / macOS
+```
+
+Откройте `.env` и заполните обязательные переменные:
+
+```env
+SECRET_KEY=change-me-to-a-long-random-string
+DEBUG=True
+
+# Django (читает settings.py)
+DB_NAME=lms_db
+DB_USER=postgres
+DB_PASSWORD=your_password
+DB_HOST=db
+DB_PORT=5432
+
+# PostgreSQL-образ (читает контейнер db)
+POSTGRES_DB=lms_db
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=your_password
+
+# Stripe (тестовые ключи)
+STRIPE_SECRET_KEY=sk_test_...
+STRIPE_PUBLISHABLE_KEY=pk_test_...
+STRIPE_SUCCESS_URL=http://127.0.0.1:8000/payment/success/?session_id={CHECKOUT_SESSION_ID}
+STRIPE_CANCEL_URL=http://127.0.0.1:8000/payment/cancel/
+STRIPE_CURRENCY=usd
+
+# Email (для разработки — console)
+EMAIL_BACKEND=django.core.mail.backends.console.EmailBackend
+DEFAULT_FROM_EMAIL=noreply@lms.local
+
+# Celery (внутри Docker — имя сервиса redis)
+CELERY_BROKER_URL=redis://redis:6379/0
+CELERY_RESULT_BACKEND=redis://redis:6379/0
+```
+
+> **Важно**: `DB_HOST=db` (имя сервиса в `docker-compose.yml`), а не `127.0.0.1`. Внутри Docker-сети `localhost` — это сам контейнер `web`, а не PostgreSQL. Значения `DB_NAME`/`DB_USER`/`DB_PASSWORD` и `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD` должны совпадать — Django и контейнер PostgreSQL читают разные наборы переменных.
+
+### 3. Запустить контейнеры
+
+```bash
+docker compose up --build
+```
+
+Что произойдёт:
+- Соберётся образ `web` из `Dockerfile`
+- Поднимется `db` (PostgreSQL 16) с healthcheck
+- Поднимется `redis` (брокер Celery)
+- `web` дождётся `db` (через `depends_on: condition: service_healthy`)
+- Запустятся `celery_worker` и `celery_beat`
+- Запустится `runserver` на `0.0.0.0:8000`
+
+### 4. Создать суперпользователя (в другом терминале)
+
+```bash
+docker compose exec web python manage.py createsuperuser
+```
+
+### 5. Применить миграции (если не в `command`)
+
+```bash
+docker compose exec web python manage.py migrate
+```
+
+### 6. Создать группу модераторов и тестовые данные (опционально)
+
+```bash
+docker compose exec web python manage.py create_moderators_group
+docker compose exec web python manage.py seed_users
+docker compose exec web python manage.py loaddata payments
+```
+
+### 7. Открыть приложение
+
+- API: http://127.0.0.1:8000/
+- Swagger: http://127.0.0.1:8000/api/docs/
+- ReDoc: http://127.0.0.1:8000/api/redoc/
+- Админка: http://127.0.0.1:8000/admin/
+
+### Остановка
+
+```bash
+docker compose down          # остановить, данные сохраняются
+docker compose down -v       # остановить и удалить данные (БД, статику)
+```
+
+### Полезные команды
+
+```bash
+# Логи
+docker compose logs -f web
+docker compose logs -f db
+docker compose logs -f redis
+docker compose logs -f celery_worker
+docker compose logs -f celery_beat
+
+# Зайти в контейнер
+docker compose exec web bash
+
+# Применить миграции вручную
+docker compose exec web python manage.py migrate
+
+# Собрать статику
+docker compose exec web python manage.py collectstatic --noinput
+
+# Пересобрать без кэша
+docker compose build --no-cache
+
+# Запустить только db (для отладки)
+docker compose up -d db
+```
+
+### Сервисы в `docker-compose.yml`
+
+| Сервис | Назначение | Порты | Volumes |
+|---|---|---|---|
+| `web` | Django + DRF | `8000:8000` (внешний) | `.:/app`, `static_volume:/app/static` |
+| `db` | PostgreSQL 16 | `expose: 5432` (внутренний) | `postgres_data:/var/lib/postgresql/data` |
+| `redis` | Брокер Celery | `expose: 6379` (внутренний) | — |
+| `celery_worker` | Выполняет задачи | — | `.:/app` |
+| `celery_beat` | Ставит периодические задачи | — | `.:/app` |
+
+> `db` и `redis` используют `expose` (не `ports`) — они доступны только внутри Docker-сети, внешнее подключение не требуется. Данные PostgreSQL и статика сохраняются в именованных томах `postgres_data` и `static_volume`.
+
+### Проверка работы через Docker
+
+1. **API отвечает:** `GET http://127.0.0.1:8000/courses/` → 200 (или 401 без токена).
+2. **Swagger открывается:** `http://127.0.0.1:8000/api/docs/`.
+3. **Celery worker жив:** в логах `docker compose logs celery_worker` — `ready`.
+4. **Celery beat жив:** в логах `docker compose logs celery_beat` — `Scheduler: Sending due task ...` (раз в сутки) или `beat: Starting...`.
+5. **Рассылка работает:** `PATCH /courses/1/` → в логах `celery_worker` появляется `Task lms.tasks.send_course_update_email[...] received`.
+
+---
+
+## Запуск без Docker (локально)
 
 ### 1. Клонировать репозиторий
 
@@ -119,7 +277,7 @@ pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-> `requirements.txt` должен быть в **UTF-8 без BOM**. Иначе `pip` упадёт с `UnicodeDecodeError`.
+> `requirements.txt` должен быть в **UTF-8 без BOM**. Иначе `pip` упадёт с `UnicodeDecodeError`. Если файл создавался в PowerShell через `pip freeze > requirements.txt`, он мог сохраниться в UTF-16 — пересоздайте: `pip freeze | Out-File -Encoding utf8 requirements.txt`.
 
 ### 4. Создать базу данных PostgreSQL
 
@@ -134,7 +292,7 @@ copy .env.example .env        # Windows
 cp .env.example .env          # Linux/macOS
 ```
 
-Заполните `.env`:
+Заполните `.env` (для локального запуска):
 
 ```env
 SECRET_KEY=change-me-to-a-long-random-string
@@ -156,7 +314,13 @@ STRIPE_CURRENCY=usd
 # Email (для разработки — console)
 EMAIL_BACKEND=django.core.mail.backends.console.EmailBackend
 DEFAULT_FROM_EMAIL=noreply@lms.local
+
+# Celery (локально — localhost)
+CELERY_BROKER_URL=redis://localhost:6379/0
+CELERY_RESULT_BACKEND=redis://localhost:6379/0
 ```
+
+> При локальном запуске `DB_HOST=127.0.0.1`, а `CELERY_BROKER_URL` смотрит на `localhost`. При запуске через Docker — `DB_HOST=db` и `redis://redis:6379/0`.
 
 ### 6. Миграции
 
@@ -244,24 +408,38 @@ python manage.py runserver
 - ReDoc: http://127.0.0.1:8000/api/redoc/
 - Админка: http://127.0.0.1:8000/admin/
 
+---
+
 ## Переменные окружения
 
-| Переменная | Обязательна | Описание |
-|---|---|---|
-| `SECRET_KEY` | ✅ | секретный ключ Django |
-| `DEBUG` | ⛔ | `True` / `False` |
-| `DB_NAME` | ✅ | имя БД PostgreSQL |
-| `DB_USER` | ✅ | пользователь БД |
-| `DB_PASSWORD` | ✅ | пароль БД |
-| `DB_HOST` | ✅ | хост PostgreSQL |
-| `DB_PORT` | ✅ | порт PostgreSQL |
-| `STRIPE_SECRET_KEY` | ✅ (для оплаты) | `sk_test_...` |
-| `STRIPE_PUBLISHABLE_KEY` | ✅ (для оплаты) | `pk_test_...` |
-| `STRIPE_SUCCESS_URL` | ✅ (для оплаты) | URL после оплаты |
-| `STRIPE_CANCEL_URL` | ✅ (для оплаты) | URL после отмены |
-| `STRIPE_CURRENCY` | ⛔ | `usd` / `rub` (по умолчанию `usd`) |
+Файл `.env` создаётся из `.env.example`. Обязательные переменные:
+
+| Переменная | Обязательна | Описание | Пример (Docker) | Пример (локально) |
+|---|---|---|---|---|
+| `SECRET_KEY` | ✅ | секретный ключ Django | `django-insecure-...` | `django-insecure-...` |
+| `DEBUG` | ⛔ | `True` / `False` | `True` | `True` |
+| `ALLOWED_HOSTS` | ⛔ | разрешённые хосты через запятую | `127.0.0.1,localhost,web` | `127.0.0.1,localhost` |
+| `DB_NAME` | ✅ | имя БД PostgreSQL (читает Django) | `lms_db` | `lms_db` |
+| `DB_USER` | ✅ | пользователь БД (читает Django) | `postgres` | `postgres` |
+| `DB_PASSWORD` | ✅ | пароль БД (читает Django) | `your_password` | `your_password` |
+| `DB_HOST` | ✅ | хост PostgreSQL | `db` | `127.0.0.1` |
+| `DB_PORT` | ✅ | порт PostgreSQL | `5432` | `5432` |
+| `POSTGRES_DB` | ✅ (Docker) | имя БД для контейнера `db` | `lms_db` | — |
+| `POSTGRES_USER` | ✅ (Docker) | пользователь для контейнера `db` | `postgres` | — |
+| `POSTGRES_PASSWORD` | ✅ (Docker) | пароль для контейнера `db` | `your_password` | — |
+| `STRIPE_SECRET_KEY` | ✅ (для оплаты) | `sk_test_...` | `sk_test_...` | `sk_test_...` |
+| `STRIPE_PUBLISHABLE_KEY` | ✅ (для оплаты) | `pk_test_...` | `pk_test_...` | `pk_test_...` |
+| `STRIPE_SUCCESS_URL` | ✅ (для оплаты) | URL после оплаты | `http://127.0.0.1:8000/payment/success/?session_id={CHECKOUT_SESSION_ID}` | то же |
+| `STRIPE_CANCEL_URL` | ✅ (для оплаты) | URL после отмены | `http://127.0.0.1:8000/payment/cancel/` | то же |
+| `STRIPE_CURRENCY` | ⛔ | `usd` / `rub` (по умолчанию `usd`) | `usd` | `usd` |
+| `CELERY_BROKER_URL` | ✅ (Docker) | брокер Celery | `redis://redis:6379/0` | `redis://localhost:6379/0` |
+| `CELERY_RESULT_BACKEND` | ✅ (Docker) | хранилище результатов | `redis://redis:6379/0` | `redis://localhost:6379/0` |
+| `EMAIL_BACKEND` | ⛔ | для разработки — console | `django.core.mail.backends.console.EmailBackend` | то же |
+| `DEFAULT_FROM_EMAIL` | ⛔ | адрес отправителя | `noreply@lms.local` | то же |
 
 `.env` **не коммитится**. В репозитории — только `.env.example`.
+
+---
 
 ## Аутентификация (JWT)
 
@@ -523,14 +701,18 @@ CELERY_ENABLE_UTC = True
 ### Настройки Celery (`settings.py`)
 
 ```python
-CELERY_BROKER_URL = 'redis://localhost:6379/0'
-CELERY_RESULT_BACKEND = 'redis://localhost:6379/0'
+CELERY_BROKER_URL = os.getenv('CELERY_BROKER_URL', 'redis://localhost:6379/0')
+CELERY_RESULT_BACKEND = os.getenv('CELERY_RESULT_BACKEND', 'redis://localhost:6379/0')
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_TASK_TRACK_STARTED = True
 CELERY_TASK_TIME_LIMIT = 30 * 60
 ```
 
 ### Запуск
+
+**Через Docker** — `celery_worker` и `celery_beat` поднимаются вместе с `docker compose up`.
+
+**Локально** — 4 терминала:
 
 ```bash
 # Терминал 1
@@ -558,7 +740,7 @@ Content-Type: application/json
 {"title": "Алгебра (обновлено)"}
 ```
 
-В терминале **worker**:
+В терминале **worker** (или `docker compose logs -f celery_worker`):
 
 ```
 Task lms.tasks.send_course_update_email[...] received
@@ -631,6 +813,13 @@ python manage.py test lms
 python manage.py test users
 ```
 
+Через Docker:
+
+```bash
+docker compose exec web python manage.py test lms
+docker compose exec web python manage.py test users
+```
+
 Покрытие:
 
 - **CRUD уроков** — владелец / чужой / модератор / аноним.
@@ -640,6 +829,20 @@ python manage.py test users
 - **Блокировка неактивных** — `last_login` > 30 дней → `is_active=False`.
 
 ## Запуск с чистого окружения
+
+### Через Docker
+
+```bash
+git clone <url-репозитория>
+cd platfom_online_learning
+copy .env.example .env        # Windows
+# cp .env.example .env        # Linux/macOS
+# отредактировать .env
+docker compose up --build
+docker compose exec web python manage.py createsuperuser
+```
+
+### Локально
 
 ```bash
 python -m venv .venv-test
@@ -672,7 +875,11 @@ pip install django-filter
 
 ### `UnicodeDecodeError` при `pip install -r requirements.txt`
 
-`requirements.txt` в UTF-16. Пересохраните в UTF-8 без BOM.
+`requirements.txt` в UTF-16. Пересохраните в UTF-8 без BOM:
+
+```powershell
+pip freeze | Out-File -Encoding utf8 requirements.txt
+```
 
 ### `UnicodeDecodeError: 'utf-8' codec can't decode byte 0xc2` (PostgreSQL)
 
@@ -715,74 +922,3 @@ pip install Pillow
 
 `POST` на detail не поддерживается. Для создания — `POST /courses/` (без `{pk}`). Для обновления — `PATCH /courses/{id}/`.
 
-### Stripe API недоступен из РФ
-
-- VPN/прокси на уровне сети.
-- `stripe.proxy = 'http://...'` в `stripe_service.py`.
-- Деплой на сервер вне РФ.
-
-### Celery: `ConnectionRefusedError` к Redis
-
-Redis не запущен. `redis-server` в отдельном терминале. Проверьте `CELERY_BROKER_URL = 'redis://localhost:6379/0'`.
-
-### Celery: задача `succeeded: 0` (рассылка)
-
-Нет подписчиков у курса. `Subscription.objects.create(user=..., course_id=1)`.
-
-### Celery: `WSAECONNREFUSED` при `send_mail`
-
-SMTP недоступен, а `EMAIL_BACKEND = smtp`. Для проверки — `console.EmailBackend`. **Перезапустите worker** (он читает `settings.py` при старте).
-
-### Celery: `--pool=solo` на Windows
-
-На Windows `eventlet`/`gevent` глючат. Всегда `--pool=solo`.
-
-### Celery beat не ставит задачи
-
-`beat` не запущен. `celery -A config beat -l info` — отдельный терминал. `worker` сам не ставит периодические задачи.
-
-### Задача выполняется «не тогда»
-
-`TIME_ZONE != CELERY_TIMEZONE`. Сделайте одинаковыми: `CELERY_TIMEZONE = TIME_ZONE`.
-
-### `django_celery_beat`: таблиц нет
-
-```bash
-python manage.py migrate django_celery_beat
-```
-
-## Полезные команды
-
-```bash
-# Миграции
-python manage.py makemigrations
-python manage.py migrate
-
-# Суперпользователь
-python manage.py createsuperuser
-
-# Группа модераторов
-python manage.py create_moderators_group
-
-# Тестовые пользователи
-python manage.py seed_users
-
-# Фикстура платежей
-python manage.py loaddata payments
-
-# Тесты
-python manage.py test lms
-python manage.py test users
-
-# Celery
-redis-server
-celery -A config worker -l info --pool=solo
-celery -A config beat -l info
-
-# Shell
-python manage.py shell
-```
-
-## Лицензия
-
-Учебный проект. Свободное использование в образовательных целях.
