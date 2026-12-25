@@ -5,6 +5,7 @@ services:
     image: redis:7-alpine
     expose:
       - "6379"
+    restart: unless-stopped
 
   celery_worker:
     build: .
@@ -14,8 +15,11 @@ services:
     env_file:
       - .env
     depends_on:
-      - redis
-      - db
+      redis:
+        condition: service_started
+      db:
+        condition: service_healthy
+    restart: unless-stopped
 
   celery_beat:
     build: .
@@ -25,12 +29,15 @@ services:
     env_file:
       - .env
     depends_on:
-      - redis
-      - db
+      redis:
+        condition: service_started
+      db:
+        condition: service_healthy
+    restart: unless-stopped
 
   web:
     build: .
-    command: python manage.py runserver 0.0.0.0:8000
+    command: gunicorn config.wsgi:application --bind 0.0.0.0:8000
     volumes:
       - .:/app
       - static_volume:/app/static
@@ -41,6 +48,9 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_started
+    restart: always
 
   db:
     image: postgres:16.0
@@ -51,13 +61,11 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}" ]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
       interval: 30s
       timeout: 10s
       retries: 5
-
-networks:
-  default:
+    restart: unless-stopped
 
 volumes:
   postgres_data:
