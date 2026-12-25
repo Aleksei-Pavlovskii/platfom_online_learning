@@ -45,3 +45,4 @@ urllib3==2.8.0
 vine==5.1.0
 wcwidth==0.9.5
 gunicorn>=21.2.0
+django-cors-headers>=4.0
