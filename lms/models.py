@@ -30,6 +30,7 @@ class Course(models.Model):
         default=Decimal('0.00'),
         verbose_name='Цена',
     )
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         verbose_name = 'Курс'
