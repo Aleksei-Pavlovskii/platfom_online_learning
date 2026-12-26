@@ -38,6 +38,8 @@ jobs:
           key: ${{ secrets.SSH_KEY }}
           script: |
             cd /home/pavlovskii/app/platfom_online_learning
-            git pull origin develop
+            git fetch origin
+            git checkout hw_35.2
+            git pull origin hw_35.2
             docker compose down
             docker compose up -d --build
