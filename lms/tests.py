@@ -114,8 +114,7 @@ class LmsTsetCase(APITestCase):
         url = reverse('lms:lesson-create')
         data = {'course': self.course.pk, 'title': 'Урок другого'}
         response = self.client.post(url, data)
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(response.data['owner'], self.other.pk)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_create_lesson_anonymous_401(self):
         url = reverse('lms:lesson-create')
