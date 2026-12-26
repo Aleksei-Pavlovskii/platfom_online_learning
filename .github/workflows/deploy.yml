@@ -30,16 +30,14 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy to Yandex Cloud
+      - name: Deploy to Server
         uses: appleboy/ssh-action@v1.0.3
         with:
-          host: ${{ secrets.SSH_HOST }}
+          host: ${{ secrets.SERVER_IP }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
           script: |
-            cd /home/pavlovskii/app
-            git pull origin main
+            cd /home/pavlovskii/app/platfom_online_learning
+            git pull origin develop
             docker compose down
             docker compose up -d --build
-            docker compose exec -T web python manage.py migrate
-            docker compose exec -T web python manage.py collectstatic --no-input
